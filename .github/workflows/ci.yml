@@ -19,6 +19,9 @@ jobs:
       - name: Build
         run: make build CFLAGS="-O3 -march=native -Wall -Wextra -std=c11"
 
+      - name: Plate cooling, cancelling errors and NaN
+        run: make plate-test
+
       - name: Checksum must not depend on the rank count or halo mode
         run: |
           python3 - <<'EOF'
@@ -28,7 +31,7 @@ jobs:
               for p in (1, 2, 4):
                   out = subprocess.run(
                       ['mpirun', '--oversubscribe', '-np', str(p), './build/heat_mpi',
-                       '-n', '256', '-t', '50', '-r', '1', '-m', mode],
+                       '-n', '256', '-t', '51', '-r', '3', '-m', mode],
                       capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
                   sums[(mode, p)] = out.split(',')[-1]
                   print(f'{mode} {p} ranks -> checksum {sums[(mode, p)]}  ({out})')

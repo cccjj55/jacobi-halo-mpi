@@ -9,24 +9,14 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def _parse_strong_tables(readme: str) -> dict[str, list[tuple[int, float, float]]]:
-    series: dict[str, list[tuple[int, float, float]]] = {}
-    current = None
+    series = {"1024": [], "2048": []}
     for line in readme.splitlines():
-        if "Strong scaling, n = 1024" in line:
-            current = "1024"
-            series[current] = []
-        elif "Strong scaling, n = 2048" in line:
-            current = "2048"
-            series[current] = []
-        elif line.startswith("**Weak scaling"):
-            current = None
-        elif current and line.startswith("|"):
-            cells = [c.strip().replace("*", "").replace(",", "") for c in line.strip("|").split("|")]
-            if cells and cells[0].isdigit():
-                ranks = int(cells[0])
-                mlups = float(cells[3])
-                speedup = float(cells[4].rstrip("×x"))
-                series[current].append((ranks, mlups, speedup))
+        cells = [c.strip().replace("*", "").replace(",", "") for c in line.strip("|").split("|")]
+        if len(cells) != 7 or not cells[0].isdigit():
+            continue
+        for grid, index in [("1024", 2), ("2048", 5)]:
+            speedup = float(cells[index + 1].split("×")[0])
+            series[grid].append((int(cells[0]), float(cells[index]), speedup))
     return series
 
 
@@ -40,9 +30,9 @@ def render(readme_path: pathlib.Path, out_path: pathlib.Path) -> None:
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">',
         '<rect width="100%" height="100%" rx="12" fill="#0d1117"/>',
         '<text x="32" y="36" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">'
-        'MPI 2D Jacobi Strong Scaling: Cache-Friendly (1024²) vs Bandwidth-Bound (2048²)</text>',
+        'MPI 2D Jacobi   /   Historical strong scaling on one workstation</text>',
         '<text x="32" y="58" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="12">'
-        'Intel i7-14650HX (WSL2, 12 threads, OpenMPI 5.0.11) · same binary, 5 reads + 1 write per cell</text>',
+        'Intel i7-14650HX (WSL2, 12 threads, OpenMPI 5.0.11) · archived run before fixed-edge correction</text>',
     ]
 
     # Left panel: Speedup curve vs Ideal
@@ -101,7 +91,7 @@ def render(readme_path: pathlib.Path, out_path: pathlib.Path) -> None:
     lines.append(f'<rect x="{rx0}" y="{ry0}" width="{rpw}" height="{rph}" rx="8" fill="#161b22" stroke="#30363d"/>')
     lines.append(
         f'<text x="{rx0 + 16}" y="{ry0 + 26}" fill="#e6edf3" font-family="Segoe UI, Arial, sans-serif" '
-        f'font-size="13" font-weight="600">Throughput (MLUPS) — 8 ranks saturate memory bus</text>'
+        f'font-size="13" font-weight="600">Throughput (MLUPS)</text>'
     )
     max_mlups = max(m for _, m, _ in s1024)
     bx0, bw_max = rx0 + 74, rpw - 168

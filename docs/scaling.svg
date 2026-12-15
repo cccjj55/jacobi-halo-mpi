@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="920" height="380" viewBox="0 0 920 380">
 <rect width="100%" height="100%" rx="12" fill="#0d1117"/>
-<text x="32" y="36" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">MPI 2D Jacobi Strong Scaling: Cache-Friendly (1024²) vs Bandwidth-Bound (2048²)</text>
-<text x="32" y="58" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="12">Intel i7-14650HX (WSL2, 12 threads, OpenMPI 5.0.11) · same binary, 5 reads + 1 write per cell</text>
+<text x="32" y="36" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">MPI 2D Jacobi   /   Historical strong scaling on one workstation</text>
+<text x="32" y="58" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="12">Intel i7-14650HX (WSL2, 12 threads, OpenMPI 5.0.11) · archived run before fixed-edge correction</text>
 <rect x="32" y="84" width="420" height="266" rx="8" fill="#161b22" stroke="#30363d"/>
 <text x="48" y="110" fill="#e6edf3" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Speedup vs Ranks (ideal = linear)</text>
 <line x1="84" y1="282.5" x2="418" y2="282.5" stroke="#21262d"/>
@@ -33,7 +33,7 @@
 <circle cx="418.0" cy="234.1" r="4" fill="#f0883e"/>
 <text x="412.0" y="250.1" text-anchor="end" fill="#f0883e" font-family="Consolas, monospace" font-size="11" font-weight="700">n=2048: 3.25×</text>
 <rect x="472" y="84" width="416" height="266" rx="8" fill="#161b22" stroke="#30363d"/>
-<text x="488" y="110" fill="#e6edf3" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Throughput (MLUPS) — 8 ranks saturate memory bus</text>
+<text x="488" y="110" fill="#e6edf3" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Throughput (MLUPS)</text>
 <text x="536" y="156" text-anchor="end" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11">1 rank</text>
 <rect x="546" y="136" width="38.6" height="14" rx="3" fill="#56d364"/>
 <text x="590.6" y="147" fill="#56d364" font-family="Consolas, monospace" font-size="10">1024²: 3,212</text>

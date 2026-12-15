@@ -7,33 +7,13 @@
  * Each rank keeps a (local + 2) x N buffer: two halo rows plus its own band.
  */
 #include <math.h>
+#include <limits.h>
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
-#define ALPHA 0.20 /* diffusion number, must stay below 0.25 for 2D explicit */
-
-static void init_field(double *u, int local_rows, int n, int rank) {
-    /* u[i][j] with i in [0, local_rows+2), j in [0, n) */
-    const int stride = n;
-    for (int i = 0; i < local_rows + 2; ++i) {
-        const int gi = rank * local_rows + (i - 1); /* global row index, halos included */
-        for (int j = 0; j < n; ++j) {
-            double v = 0.0;
-            if (gi > 0 && gi < n - 1 && j > 0 && j < n - 1) {
-                const double x = (double)gi / (double)(n - 1);
-                const double y = (double)j / (double)(n - 1);
-                v = sin(M_PI * x) * sin(M_PI * y);
-            }
-            u[i * stride + j] = v;
-        }
-    }
-}
+#include "stencil.h"
 
 static void exchange_halos(double *u, int local_rows, int n, int rank, int size, MPI_Comm comm) {
     const int stride = n;
@@ -50,24 +30,6 @@ static void exchange_halos(double *u, int local_rows, int n, int rank, int size,
                  1, comm, &status);
 }
 
-static void step_range(double *u, double *unew, int r_begin, int r_end, int n) {
-    const int stride = n;
-    for (int i = r_begin; i <= r_end; ++i) {
-        for (int j = 1; j < n - 1; ++j) {
-            unew[i * stride + j] = u[i * stride + j] +
-                                   ALPHA * (u[(i - 1) * stride + j] + u[(i + 1) * stride + j] +
-                                            u[i * stride + j - 1] + u[i * stride + j + 1] -
-                                            4.0 * u[i * stride + j]);
-        }
-        unew[i * stride + 0] = 0.0;
-        unew[i * stride + (n - 1)] = 0.0;
-    }
-}
-
-static void step(double *u, double *unew, int local_rows, int n) {
-    step_range(u, unew, 1, local_rows, n);
-}
-
 static void step_isend_overlap(double *u, double *unew, int local_rows, int n, int rank, int size,
                                MPI_Comm comm) {
     const int stride = n;
@@ -81,13 +43,13 @@ static void step_isend_overlap(double *u, double *unew, int local_rows, int n, i
     MPI_Isend(&u[local_rows * stride], n, MPI_DOUBLE, down, 1, comm, &reqs[3]);
 
     if (local_rows > 2) {
-        step_range(u, unew, 2, local_rows - 1, n);
+        step_range(u, unew, 2, local_rows - 1, n, rank * local_rows);
     }
 
     MPI_Waitall(4, reqs, MPI_STATUSES_IGNORE);
-    step_range(u, unew, 1, 1, n);
+    step_range(u, unew, 1, 1, n, rank * local_rows);
     if (local_rows > 1) {
-        step_range(u, unew, local_rows, local_rows, n);
+        step_range(u, unew, local_rows, local_rows, n, rank * local_rows);
     }
 }
 
@@ -106,7 +68,13 @@ int main(int argc, char **argv) {
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-    if (rows_per_rank > 0) n = rows_per_rank * size; /* weak scaling: problem grows with ranks */
+    if (rows_per_rank > 0)
+        n = rows_per_rank <= INT_MAX / size ? rows_per_rank * size : 0;
+    if (n < 3 || steps <= 0 || (long long)n * (n / size + 2LL) > INT_MAX) {
+        if (rank == 0) fprintf(stderr, "Invalid grid or step count\n");
+        MPI_Finalize();
+        return 2;
+    }
 
     if (n % size != 0) {
         if (rank == 0) fprintf(stderr, "n (%d) must be divisible by ranks (%d)\n", n, size);
@@ -128,12 +96,14 @@ int main(int argc, char **argv) {
     /* warm the exchange path once, untimed */
     exchange_halos(u, local_rows, n, rank, size, MPI_COMM_WORLD);
 
-    double best = 1e30, median = 0.0;
+    double median = 0.0;
     double samples[16];
     if (reps < 1) reps = 1;
     if (reps > 16) reps = 16;
 
     for (int r = 0; r < reps; ++r) {
+        /* Repetitions must start at the same physical time. */
+        if (r) init_field(u, local_rows, n, rank);
         MPI_Barrier(MPI_COMM_WORLD);
         const double t0 = MPI_Wtime();
         for (int s = 0; s < steps; ++s) {
@@ -141,7 +111,7 @@ int main(int argc, char **argv) {
                 step_isend_overlap(u, unew, local_rows, n, rank, size, MPI_COMM_WORLD);
             } else {
                 exchange_halos(u, local_rows, n, rank, size, MPI_COMM_WORLD);
-                step(u, unew, local_rows, n);
+                step_range(u, unew, 1, local_rows, n, rank * local_rows);
             }
             double *tmp = u;
             u = unew;
@@ -150,7 +120,6 @@ int main(int argc, char **argv) {
         MPI_Barrier(MPI_COMM_WORLD);
         const double dt = MPI_Wtime() - t0;
         samples[r] = dt;
-        if (dt < best) best = dt;
     }
 
     /* median of the samples */
@@ -163,7 +132,20 @@ int main(int argc, char **argv) {
         }
         samples[b + 1] = key;
     }
-    median = samples[reps / 2];
+    median = (samples[(reps - 1) / 2] + samples[reps / 2]) * 0.5;
+
+    /* The initial field is an eigenmode of the discrete Dirichlet stencil.
+       Check every owned cell outside timing, including rank and domain edges. */
+    const double local_err = mode_error(u, unew, local_rows, n, rank, steps);
+    double max_err;
+    MPI_Allreduce(&local_err, &max_err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if (rank == 0) fprintf(stderr, "max_abs_error=%.9e\n", max_err);
+    if (max_err > 1e-10) {
+        free(u);
+        free(unew);
+        MPI_Finalize();
+        return 4;
+    }
 
     /* deterministic checksum so different rank counts can be compared */
     double local_sum = 0.0;
@@ -174,7 +156,7 @@ int main(int argc, char **argv) {
 
     if (rank == 0) {
         const double updates = (double)n * (double)n * (double)steps;
-        printf("%s,%d,%d,%d,%.6f,%.3f,%.2f,%.6f\n", rows_per_rank > 0 ? "weak" : "strong", n, steps,
+        printf("%s,%d,%d,%d,%.6f,%.3f,%.2f,%.6f\n", rows_per_rank > 0 ? "fixed_rows" : "strong", n, steps,
                size, median, median / steps * 1e3, updates / median / 1e6, global_sum);
         fflush(stdout);
     }
