@@ -1,26 +1,28 @@
-# MPI 热扩散 · 怎样发现总和没变的温度场错误？
+# MPI halo exchange for 2D heat diffusion
 
-把一块薄板的四条边固定在环境温度，观察中心热点消散。在并行求解中，如果两个网格点的误差恰好一正一负，全场温度之和仍然正确。我用一个有离散解析解的初始温度场，给两种 MPI 通信方式加上逐点检查。
+A C11 Jacobi solver compares blocking row exchange with nonblocking communication overlapped with interior updates. Both modes check every grid point against a discrete reference. The shared stencil reached a **maximum absolute error of `1.22e-14`** after 1,000 steps in a serial 65 × 65 plate test.
 
-[查看数值核](src/stencil.h) · [对照两种通信实现](src/heat_mpi.c) · [看算例输出](docs/plate.csv) · [复现反例](tests/plate.c)
+![Normalized center temperature on a 65 by 65 plate falls from 1.000 at step zero to 0.618 at step 500 and 0.381 at step 1000](docs/plate.png)
 
-![65×65 薄板的归一化温差场。第 0、500、1000 步的中心温差依次为 1.000、0.618、0.381。](docs/plate.png)
+[Stencil](src/stencil.h) · [MPI exchange](src/heat_mpi.c) · [Plate results](docs/plate.csv) · [Regression tests](tests/plate.c) · [MPI CI](.github/workflows/ci.yml) · [Build and run](#build-and-run)
 
-**我修复了两个会影响复现的问题**　旧循环更新了应固定的上下边界，重复计时也会接着上一轮的终态往下算。现在四边保持零温差，每轮从同一初值启动，最后用 `MPI_Allreduce` 汇总全场最大绝对误差。出现非有限数或误差超过 `1e-10` 时退出，不输出计时行。
+## Pointwise verification
 
-**验证范围**　图中 65 × 65 案例在本地串行运行与 MPI 共用的 C11 数值核。第 1,000 步最大绝对误差为 `1.22e-14`。测试还注入了一对 ±0.01 的抵消误差和一个 NaN。图中的时间单位是离散步，温差经过归一化，未标定真实材料。多进程验证见 [CI](.github/workflows/ci.yml)。
+The initial field is `sin(πi/(n−1)) sin(πj/(n−1))`. A five-point stencil multiplies each interior value by `1 − 8α sin²(π/(2(n−1)))` per step. This discrete solution checks the selected eigenmode and fixed boundaries. Other initial fields require a different reference.
+
+All four edges now stay at ambient temperature and timing repetitions restart from the same initial field. Earlier runs updated the top and bottom edges and reused the previous final state. The [archived results](#archived-single-node-results) retain those original conditions.
+
+`MPI_Allreduce` collects the maximum absolute error across ranks. Nonfinite values or errors above `1e-10` stop the run before it prints a timing row. The serial regression injects a NaN and a pair of errors of +0.01 and −0.01. The pair preserves the checksum but fails the pointwise check.
+
+The image uses normalized temperature above ambient and counts discrete steps. It has no calibration to a specific material. Recreate it without MPI.
 
 ```bash
-make plate-test                              # 无需 MPI
-./build/plate build/fields.csv               # 导出三帧场数据
-python scripts/plot_plate.py                 # NumPy + Matplotlib
-make build                                   # mpicc
-mpirun -np 4 ./build/heat_mpi -n 256 -t 51 -r 3 -m isend
+make plate-test
+./build/plate build/fields.csv               # Export the three snapshots
+python scripts/plot_plate.py                 # NumPy and Matplotlib
 ```
 
-For the initial field `sin(πi/(n−1)) sin(πj/(n−1))`, the five-point stencil multiplies each interior value by `1 − 8α sin²(π/(2(n−1)))` at each step. This exact discrete reference checks the selected eigenmode and boundary treatment. Other initial conditions need a different reference.
-
-## The kernel
+## Domain decomposition
 
 - 5-point explicit Jacobi stencil (`alpha = 0.20`, below the 0.25 2D stability limit) on an `n × n` grid
 - 1D contiguous row-band decomposition with two halo rows per rank
@@ -32,6 +34,7 @@ For the initial field `sin(πi/(n−1)) sin(πj/(n−1))`, the five-point stenci
 
 ```bash
 make build                       # mpicc -O3 -march=native
+mpirun -np 4 ./build/heat_mpi -n 256 -t 51 -r 3 -m isend
 mpirun -np 4 ./build/heat_mpi -n 1024 -t 200 -r 3
 mpirun -np 4 ./build/heat_mpi -n 1024 -t 200 -r 3 -m isend
 make bench                       # strong + fixed rows per rank -> results/*.csv
@@ -41,13 +44,11 @@ make bench                       # strong + fixed rows per rank -> results/*.csv
 
 ![Strong scaling before the fixed-edge change](docs/scaling.svg)
 
-These timings predate the boundary and repetition fixes. They illustrate the performance experiment. Re-run on your target machine before making a scheduling decision. The old checksums below refer to five consecutive 100-step runs, so they differ from the corrected 100-step result.
+The archived checksums cover five consecutive 100-step runs, so they differ from a single corrected 100-step result. Repeat the measurements on the target machine before selecting an exchange mode.
 
+These runs used WSL2 Ubuntu 24.04, an Intel Core i7-14650HX (12 visible threads), GCC 16.2.0 and Open MPI 5.0.11. Each row reports the median of 3–5 runs after an untimed warmup exchange.
 
-Machine: WSL2 Ubuntu 24.04, `Intel Core i7-14650HX` (12 visible threads), gcc 16.2.0 + OpenMPI 5.0.11.
-Median of 3–5 timed runs after an untimed warmup exchange.
-
-### 1. Strong scaling: `1024²` (8 MiB/array) vs `2048²` (32 MiB/array)
+### 1. Strong scaling on `1024²` (8 MiB/array) vs `2048²` (32 MiB/array)
 
 | ranks | `1024²` ms/step | `1024²` MLUPS | `1024²` speedup | `2048²` ms/step | `2048²` MLUPS | `2048²` speedup |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -65,7 +66,9 @@ Median of 3–5 timed runs after an untimed warmup exchange.
 | 4 | 2,048 | 1.243 | 3,374 |
 | 8 | 4,096 | 5.445 | 3,081 |
 
-### 3. Does `MPI_Isend/Irecv` overlap help on a single node? (8 ranks, 100 steps, median of 5)
+### 3. Blocking and nonblocking exchange on one node
+
+Each measurement used eight ranks and 100 steps. The table reports the median of five runs.
 
 | grid | `sendrecv` ms/step (MLUPS) | `isend` overlap ms/step (MLUPS) | checksum (both identical) |
 | --- | --- | --- | --- |
